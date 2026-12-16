@@ -1,0 +1,63 @@
+# Материалы владельца и локальные свидетельства
+academic/
+private/
+.local/
+*.private.*
+*.local.md
+IT_Client_Hub_STAGE_*
+*.docx
+*.doc
+*.pdf
+*.log
+
+# macOS и редакторы
+.DS_Store
+.vscode/
+.idea/
+*.code-workspace
+*.swp
+
+# Настройки, ключи и секреты
+.env*
+*.env
+*.env.*
+!.env.example
+.envrc
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+.npmrc
+
+# Окружения и кэши
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+node_modules/
+.vite/
+*.tsbuildinfo
+.coverage*
+htmlcov/
+coverage/
+dist/
+build/
+*.egg-info/
+
+# Локальные данные
+*.db
+*.db-*
+*.sqlite*
+*.dump
+*.sql.gz
+data/
+pgdata/
+volumes/
+uploads/
+media/
+tmp/
