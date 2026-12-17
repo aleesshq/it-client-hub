@@ -18,7 +18,7 @@ def open_api(tmp_path):
         app = create_app(tmp_path / "test.sqlite3")
         async with app.router.lifespan_context(app):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
                 yield client
 
     return open_client

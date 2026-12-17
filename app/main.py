@@ -10,7 +10,7 @@ from fastapi import FastAPI, Path as PathParam
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, field_validator
 
 from . import service
 from .db import APP_DIR, DATABASE, connection, initialize
@@ -21,6 +21,13 @@ RecordId = Annotated[int, PathParam(gt=0, le=MAX_ID)]
 
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, str_min_length=1)
+
+    @field_validator("*")
+    @classmethod
+    def reject_null_character(cls, value):
+        if isinstance(value, str) and "\x00" in value:
+            raise ValueError("Недопустимый символ")
+        return value
 
 
 class ClientInput(Input):
@@ -89,6 +96,17 @@ def create_app(database: Path = DATABASE):
         yield
 
     api = FastAPI(title="IT Client Hub", version="0.1", lifespan=lifespan)
+
+    @api.middleware("http")
+    async def local_access(request, call_next):
+        host = request.headers.get("host", "")
+        origin = request.headers.get("origin")
+        local = host.split(":", 1)[0].lower() in {"127.0.0.1", "localhost"}
+        if not local or (origin is not None and origin != "http://" + host):
+            return JSONResponse({"code": "forbidden", "message": "Недопустимый адрес запроса"}, 403)
+        response = await call_next(request)
+        response.headers["X-Frame-Options"] = "DENY"
+        return response
 
     @api.exception_handler(RequestValidationError)
     async def invalid(_, exc):
