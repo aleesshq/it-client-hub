@@ -17,7 +17,7 @@
 | `app/static/index.html`, `styles.css`, `app.js` в той же папке | Одна страница, оформление, навигация и запросы |
 | `data/hub.sqlite3` | Рабочая БД, включая служебные файлы вне Git |
 | `requirements.txt`, `requirements-dev.txt` | Фиксированные зависимости запуска и тестов, включая клиент HTTP для тестов |
-| `tests/conftest.py`, `tests/test_flow.py`, `tests/test_validation.py`, `tests/test_workflow.py`, `tests/test_overview.py` | Временная база, основные и отрицательные сценарии |
+| `tests/test_audit.py`, `tests/test_db.py`, `tests/conftest.py`, `tests/test_flow.py`, `tests/test_validation.py`, `tests/test_workflow.py`, `tests/test_overview.py` | Временная база, основные и отрицательные сценарии |
 
 Существующие README.md и docs/ содержат документацию. Локальные файлы исключены из индекса. Повторный запуск открывает тот же файл относительно корня проекта, не сбрасывает схему и не добавляет демонстрационные записи.
 
