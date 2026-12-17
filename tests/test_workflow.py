@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import closing
 import sqlite3
 
@@ -153,3 +154,32 @@ async def test_failure_after_insert_rolls_back(api, tmp_path):
     error = await act(api, path, "contract", DEAL, 500)
     assert error["code"] == "storage"
     assert (await api.get(path)).json() == before
+
+
+async def test_simultaneous_registration_creates_one_contract(api):
+
+    path = await pending(api)
+    await act(api, path, "decision", YES)
+    replies = await asyncio.gather(
+        api.post(path + "/contract", json=DEAL),
+        api.post(path + "/contract", json={**DEAL, "number": "Д-02"}),
+    )
+    assert sorted(response.status_code for response in replies) == [201, 409]
+    saved = next(response.json() for response in replies if response.status_code == 201)
+    assert (await api.get(path)).json() == saved
+
+
+async def test_contacts_preserve_stage_and_order(api):
+    path = await create(api)
+    await act(api, path, "interactions", CONTACT, 201)
+    await act(api, path, "offer", OFFER, 201)
+    before = await act(api, path, "interactions", {**CONTACT, "kind": "meeting"}, 201)
+    assert before["stage"] == "proposed"
+    await act(api, path, "submit")
+    await act(api, path, "decision", YES)
+    after = await act(api, path, "interactions", {**CONTACT, "kind": "email"}, 201)
+    assert after["stage"] == "negotiating" and after["offer"]["status"] == "accepted"
+    assert [row["kind"] for row in after["interactions"]] == ["call", "meeting", "email"]
+    for change in ({"number": " "}, {"signed_on": "2026-02-29"}):
+        await act(api, path, "contract", {**DEAL, **change}, 422)
+    assert (await api.get(path)).json() == after
