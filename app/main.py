@@ -119,6 +119,11 @@ def create_app(database: Path = DATABASE):
     async def storage_error(_, exc):
         return JSONResponse({"code": "storage", "message": "Ошибка хранилища данных"}, 500)
 
+    @api.get("/api/overview")
+    def overview():
+        with connection(database) as db:
+            return service.overview(db)
+
     @api.get("/api/clients")
     def clients():
         with connection(database) as db:

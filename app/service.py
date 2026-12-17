@@ -163,3 +163,26 @@ def apply_action(db, request_id, action, fields):
     if stage != card["stage"]:
         db.execute("UPDATE requests SET stage=? WHERE id=?", (stage, request_id))
     return request_card(db, request_id)
+
+
+def overview(db):
+    """Сводка и договоры из одного снимка базы без дублирования по контактам."""
+    stages = dict.fromkeys(("new", "clarifying", "proposed", "negotiating", "won", "closed"), 0)
+    stages.update(db.execute("SELECT stage, COUNT(*) FROM requests GROUP BY stage"))
+    rows = db.execute("""
+        SELECT d.number, d.signed_on, d.amount_kopecks, r.id AS request_id,
+               r.subject, c.name AS client_name
+        FROM contracts d
+        JOIN offers o ON o.id = d.offer_id
+        JOIN requests r ON r.id = o.request_id
+        JOIN clients c ON c.id = r.client_id
+        ORDER BY d.signed_on DESC, d.id DESC
+    """)
+    contracts = [{**row, "amount_kopecks": str(row["amount_kopecks"])} for row in rows]
+    return {
+        "client_count": db.execute("SELECT COUNT(*) FROM clients").fetchone()[0],
+        "request_count": sum(stages.values()),
+        "contract_count": len(contracts),
+        "stages": stages,
+        "contracts": contracts,
+    }
