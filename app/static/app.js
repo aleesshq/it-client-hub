@@ -9,7 +9,7 @@ const stages = {
   proposed: "Коммерческое предложение", negotiating: "Согласование условий",
   won: "Договор заключён", closed: "Закрыто без договора"
 };
-const badge = stage => `<span class="badge">${stages[stage]}</span>`;
+const badge = stage => `<span class="badge ${stage}"><span class="dot"></span>${stages[stage]}</span>`;
 const back = (href, text) => `<a class="back" href="${esc(href)}">${icon("back")}${text}</a>`;
 const add = (href, text) => `<a class="btn primary" href="${href}">${icon("plus")}${text}</a>`;
 const heading = (title, hint = "", action = "") => `
@@ -27,9 +27,67 @@ async function api(path, method = "GET", data) {
   const response = await fetch("/api/" + path, {
     method, headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)
   });
+  if (!response.headers.get("content-type")?.includes("application/json")) {
+    throw {code: "unexpected", message: "Сервер вернул неожиданный ответ. Повторите попытку."};
+  }
   const result = await response.json();
   if (!response.ok) throw result;
   return result;
+}
+
+function money(value) {
+  return rubles(value).replace(/\B(?=(\d{3})+,)/g, "\u00a0") + " ₽";
+}
+
+function metric(href, iconId, title, count) {
+  return `<a class="metric panel" href="${href}">
+    <span class="tile">${icon(iconId)}</span>
+    <span>${title}<strong>${count}</strong></span>${icon("next")}</a>`;
+}
+
+function distribution(summary) {
+  let offset = 0;
+  const segments = [];
+  const legend = Object.entries(stages).map(([stage, label]) => {
+    const count = summary.stages[stage];
+    if (count) {
+      const start = offset;
+      offset += 100 * count / summary.request_count;
+      segments.push(`var(--${stage}) ${start}% ${offset}%`);
+    }
+    return `<a class="stage-link ${stage}" href="#/requests?stage=${stage}">
+      <span class="dot"></span><span>${label}</span><strong>${count}</strong>${icon("next")}</a>`;
+  }).join("");
+  const fill = segments.length ? `conic-gradient(${segments.join(",")})` : "var(--line)";
+  return `<section class="panel pad"><h2>Обращения по этапам</h2>
+    <div class="distribution">
+      <div class="ring" aria-hidden="true" style="background:${fill}">
+        <div><strong>${summary.request_count}</strong>Всего</div>
+      </div>
+      <div class="legend">${legend}</div>
+    </div></section>`;
+}
+
+function contractsPanel(rows) {
+  const links = rows.map(d => `<a class="contract" href="#/requests/${d.request_id}?from=overview">
+    <span class="contract-info"><strong>${esc(d.client_name)}</strong>
+      <span>№ ${esc(d.number)} · ${dateLabel(d.signed_on)}</span></span>
+    <strong>${money(d.amount_kopecks)}</strong>${icon("next")}</a>`).join("");
+  return `<section class="panel pad"><h2>Заключённые договоры</h2>
+    ${links || '<p>Здесь появятся договоры после их регистрации.</p>'}</section>`;
+}
+
+async function overview() {
+  const summary = await api("overview");
+  const action = summary.client_count ? add("#/requests/new", "Новое обращение")
+    : add("#/clients/new", "Добавить клиента");
+  return heading("Обзор", "Клиенты, обращения и договоры", action) +
+    `<div class="metrics">
+      ${metric("#/clients", "people", "Клиенты", summary.client_count)}
+      ${metric("#/requests", "inbox", "Обращения", summary.request_count)}
+      ${metric("#/requests?stage=won", "document", "Договоры", summary.contract_count)}
+    </div>
+    <div class="dashboard">${distribution(summary)}${contractsPanel(summary.contracts)}</div>`;
 }
 
 function requestList(rows, params = "") {
@@ -68,7 +126,7 @@ async function requests(query) {
   const rows = await api("requests" + query);
   const button = add("#/requests/new", "Новое обращение");
   const params = new URLSearchParams(query);
-  const title = heading("Обращения", "Зарегистрированные потребности клиентов", rows.length || query ? button : "");
+  const title = heading("Обращения", "Поиск по клиенту и этапу работы", rows.length || query ? button : "");
   if (!rows.length && !query) return title + empty("Обращений пока нет",
     "Выберите клиента и опишите, какая помощь ему нужна.", button);
   return title + `<form class="filters">
@@ -105,7 +163,8 @@ function kopecks(text, field) {
 function actionForm(r, action, title, fields, label) {
   const form = `<form class="editor" data-path="requests/${r.id}/${action}" data-action="${action}">
     ${fields}<div class="error" role="alert"></div><button class="primary">${label}</button></form>`;
-  return title ? `<details><summary>${title}</summary>${form}</details>` : form;
+  const expanded = action === "contract" || action === "offer" || (action === "interactions" && r.stage === "new");
+  return title ? `<details ${expanded ? "open" : ""}><summary>${title}</summary>${form}</details>` : form;
 }
 
 function historyPanel(r) {
@@ -132,7 +191,7 @@ function offerPanel(r) {
       '<label>Описание решения<textarea required name="solution"></textarea></label>' +
       input("price_kopecks", "Стоимость, ₽") + input("terms", "Условия"), "Создать черновик");
   } else {
-    body = `<dl>${detail("Статус", offerStates[o.status])}${detail("Стоимость", rubles(o.price_kopecks) + " ₽")}
+    body = `<dl><div><dt>Статус</dt><dd><span class="badge ${o.status}"><span class="dot"></span>${offerStates[o.status]}</span></dd></div>${detail("Стоимость", money(o.price_kopecks))}
       ${detail("Решение", o.solution)}${detail("Условия", o.terms)}
       ${o.decision_comment ? detail("Комментарий клиента", o.decision_comment) : ""}</dl>`;
     if (o.status === "draft") {
@@ -153,7 +212,7 @@ function outcomePanel(r) {
   if (r.contract) {
     const d = r.contract;
     return `<section class="panel pad"><h2>Договор № ${esc(d.number)}</h2>
-      <dl>${detail("Дата заключения", dateLabel(d.signed_on))}${detail("Сумма", rubles(d.amount_kopecks) + " ₽")}</dl></section>`;
+      <dl>${detail("Дата заключения", dateLabel(d.signed_on))}${detail("Сумма", money(d.amount_kopecks))}</dl></section>`;
   }
   if (r.offer?.status === "accepted") {
     const fields = `<input type="hidden" name="client_id" value="${r.client_id}">
@@ -171,24 +230,26 @@ function outcomePanel(r) {
 }
 
 function requestCard(r, query) {
-  const from = new URLSearchParams(query).get("client") === String(r.client_id);
-  return back(from ? "#/clients/" + r.client_id : "#/requests" + query,
-    from ? "К клиенту" : "Все обращения") + heading(r.subject, "Обращение № " + r.id, badge(r.stage)) +
-    `<dl class="panel pad"><div><dt>Клиент</dt><dd><a href="#/clients/${r.client_id}">${esc(r.client.name)}</a></dd></div>
+  const params = new URLSearchParams(query);
+  let link = back("#/requests" + query, "Все обращения");
+  if (params.get("client") === String(r.client_id)) link = back("#/clients/" + r.client_id, "К клиенту");
+  if (params.get("from") === "overview") link = back("#/", "К обзору");
+  return link + heading(r.subject, "Обращение № " + r.id, badge(r.stage)) +
+    `<dl class="panel pad brief"><div><dt>Клиент</dt><dd><a href="#/clients/${r.client_id}">${esc(r.client.name)}</a></dd></div>
      ${detail("Дата обращения", dateLabel(r.opened_on))}
      <div class="full"><dt>Описание потребности</dt><dd>${esc(r.description)}</dd></div></dl>
      <div class="workflow"><div>${historyPanel(r)}</div><div>${offerPanel(r)}${outcomePanel(r)}</div></div>`;
 }
 
 function input(name, label, value = "", type = "text") {
-  return `<label>${label}<input required type="${type}" name="${name}" value="${esc(value)}"></label>`;
+  return `<label>${label}<input required type="${type}" name="${name}" value="${esc(value)}" ${name.endsWith("_kopecks") ? 'inputmode="decimal"' : ""}></label>`;
 }
 
 function editor(title, path, cancel, fields) {
-  return heading(title) + `<form class="panel pad editor" data-path="${path}">
+  return '<div class="form-page">' + heading(title) + `<form class="panel pad editor" data-path="${path}">
     ${fields}<div class="error" role="alert"></div><div class="actions">
     <button class="primary">${path === "requests" ? "Зарегистрировать" : "Сохранить"}</button>
-    <a class="btn" href="${cancel}">Отмена</a></div></form>`;
+    <a class="btn" href="${cancel}">Отмена</a></div></form></div>`;
 }
 
 function clientForm(c = {}) {
@@ -250,7 +311,7 @@ view.addEventListener("submit", async event => {
           for (const field of previous.elements) {
             if (field.name && field.type !== "hidden") next.elements.namedItem(field.name).value = field.value;
           }
-          if (previous.closest("details")?.open) next.closest("details").open = true;
+          if (previous.closest("details")) next.closest("details").open = previous.closest("details").open;
         }
       }
       return;
@@ -259,9 +320,17 @@ view.addEventListener("submit", async event => {
     if (form.isConnected) location.hash = "/" + path.split("/")[0] + "/" + saved.id;
   } catch (error) {
     alert.textContent = error.code || error.field ? error.message : "Нет связи с сервером. Повторите попытку.";
+    if (error.code === "conflict" && form.dataset.action) {
+      const reload = document.createElement("button");
+      reload.type = "button";
+      reload.textContent = "Обновить карточку";
+      reload.addEventListener("click", render);
+      alert.append(reload);
+    }
     const field = form.elements.namedItem(error.field);
     field?.setAttribute("aria-invalid", "true");
     field?.focus();
+    if (!field) alert.scrollIntoView({block: "nearest"});
   } finally {
     button.disabled = false;
   }
@@ -272,14 +341,16 @@ async function render() {
   const [route, raw] = hash.slice(2).split("?");
   const [section, id, action] = route.split("/");
   const query = raw ? "?" + raw : "";
-  const isClient = section !== "requests";
+  const isClient = section === "clients";
   for (const link of document.querySelectorAll("nav a")) {
-    if (link.hash === (isClient ? "#/clients" : "#/requests")) link.setAttribute("aria-current", "page");
+    if (link.hash === "#/" + section) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
   let html;
   try {
-    if (!id) html = isClient ? await clients() : await requests(query);
+    if (!section) html = await overview();
+    else if (!isClient && section !== "requests") throw {code: "not_found", message: "Страница не найдена"};
+    else if (!id) html = isClient ? await clients() : await requests(query);
     else if (id === "new") html = isClient ? clientForm() : await requestForm(query);
     else if (/^[1-9]\d*$/.test(id)) {
       if (isClient) {
@@ -288,11 +359,15 @@ async function render() {
       } else html = requestCard(await api("requests/" + id), query);
     } else throw {code: "not_found", message: "Страница не найдена"};
   } catch (error) {
-    html = back(isClient ? "#/clients" : "#/requests", "К списку") +
-      `<div class="panel pad" role="alert">${esc(error.code ? error.message : "Не удалось загрузить данные. Обновите страницу.")}</div>`;
+    const parent = isClient ? "#/clients" : "#/requests";
+    const link = section && (id || raw) ? back(parent, "К списку") : "";
+    html = link + `<section class="panel pad" role="alert"><h2>Не удалось загрузить данные</h2>
+      <p>${esc(error.code ? error.message : "Проверьте соединение с локальным сервером.")}</p>
+      <button type="button" class="retry">Повторить</button></section>`;
   }
   if (hash !== location.hash) return;
   view.innerHTML = html;
+  view.querySelector(".retry")?.addEventListener("click", render);
   document.title = (view.querySelector("h1, h2")?.textContent || "Реестр") + " · IT Client Hub";
   window.scrollTo(0, 0);
 }
