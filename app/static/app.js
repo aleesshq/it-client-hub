@@ -4,7 +4,12 @@ const view = document.querySelector("#view");
 const esc = value => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;")
   .replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 const icon = id => `<svg aria-hidden="true"><use href="#${id}"/></svg>`;
-const badge = '<span class="badge">Первичное обращение</span>';
+const stages = {
+  new: "Первичное обращение", clarifying: "Уточнение потребности",
+  proposed: "Коммерческое предложение", negotiating: "Согласование условий",
+  won: "Договор заключён", closed: "Закрыто без договора"
+};
+const badge = stage => `<span class="badge">${stages[stage]}</span>`;
 const back = (href, text) => `<a class="back" href="${esc(href)}">${icon("back")}${text}</a>`;
 const add = (href, text) => `<a class="btn primary" href="${href}">${icon("plus")}${text}</a>`;
 const heading = (title, hint = "", action = "") => `
@@ -32,7 +37,7 @@ function requestList(rows, params = "") {
     <div class="row head request"><span>Тема</span><span>Клиент</span><span>Дата</span><span>Этап</span></div>
     ${rows.map(r => `<a class="row request" href="#/requests/${r.id}${params}">
       <span class="name">${esc(r.subject)}</span><span>${esc(r.client_name)}</span>
-      <span>${dateLabel(r.opened_on)}</span>${badge}${icon("next")}</a>`).join("")}</section>`;
+      <span>${dateLabel(r.opened_on)}</span>${badge(r.stage)}${icon("next")}</a>`).join("")}</section>`;
 }
 
 async function clients() {
@@ -70,18 +75,109 @@ async function requests(query) {
     <label>${icon("search")}<input type="search" name="q" aria-label="Поиск по клиенту" placeholder="Поиск по клиенту"
     value="${esc(params.get("q") || "")}"></label>
     <select name="stage" aria-label="Этап"><option value="">Все этапы</option>
-    <option value="new" ${params.has("stage") ? "selected" : ""}>Первичное обращение</option></select>
+    ${Object.entries(stages).map(([stage, label]) =>
+      `<option value="${stage}" ${params.get("stage") === stage ? "selected" : ""}>${label}</option>`).join("")}</select>
     <button>Найти</button>${query ? '<a class="btn" href="#/requests">Сбросить</a>' : ""}</form>` +
     (rows.length ? requestList(rows, esc(query)) : '<div class="panel pad">Ничего не найдено</div>');
+}
+
+const contactKinds = {call: "Звонок", email: "Письмо", meeting: "Встреча", closure: "Закрытие"};
+const offerStates = {
+  draft: "Черновик", pending: "Ожидает решения", accepted: "Принято",
+  rejected: "Отклонено", withdrawn: "Отозвано"
+};
+
+function rubles(value) {
+  const digits = value.padStart(3, "0");
+  return digits.slice(0, -2) + "," + digits.slice(-2);
+}
+
+function kopecks(text, field) {
+  const match = /^(\d+)(?:[,.](\d{1,2}))?$/.exec(text);
+  if (!match) throw {field, message: "Введите неотрицательную сумму, например 1250,50"};
+  const digits = (match[1] + (match[2] || "").padEnd(2, "0")).replace(/^0+(?=\d)/, "");
+  if (digits.length > 19 || (digits.length === 19 && digits > "9223372036854775807")) {
+    throw {field, message: "Сумма превышает допустимый предел"};
+  }
+  return digits;
+}
+
+function actionForm(r, action, title, fields, label) {
+  const form = `<form class="editor" data-path="requests/${r.id}/${action}" data-action="${action}">
+    ${fields}<div class="error" role="alert"></div><button class="primary">${label}</button></form>`;
+  return title ? `<details><summary>${title}</summary>${form}</details>` : form;
+}
+
+function historyPanel(r) {
+  const events = r.interactions.map(i => `<li><strong>${contactKinds[i.kind]}</strong>
+    <time datetime="${i.occurred_on}">${dateLabel(i.occurred_on)}</time><p>${esc(i.comment)}</p></li>`).join("");
+  const active = !["won", "closed"].includes(r.stage);
+  const fields = input("occurred_on", "Дата контакта", today(), "date") +
+    `<label>Вид контакта<select name="kind">
+      <option value="call">Звонок</option><option value="email">Письмо</option>
+      <option value="meeting">Встреча</option></select></label>
+    <label>Комментарий<textarea name="comment" required></textarea></label>`;
+  return `<section class="panel pad"><h2>История взаимодействий</h2>
+    ${events ? `<ol class="history">${events}</ol>` : "<p>Запишите первый контакт для уточнения потребности.</p>"}
+    ${active ? actionForm(r, "interactions", "Добавить контакт", fields, "Сохранить контакт") : ""}
+    </section>`;
+}
+
+function offerPanel(r) {
+  const o = r.offer;
+  if (!o && r.stage !== "clarifying") return "";
+  let body = "";
+  if (!o) {
+    body = actionForm(r, "offer", "Подготовить предложение",
+      '<label>Описание решения<textarea required name="solution"></textarea></label>' +
+      input("price_kopecks", "Стоимость, ₽") + input("terms", "Условия"), "Создать черновик");
+  } else {
+    body = `<dl>${detail("Статус", offerStates[o.status])}${detail("Стоимость", rubles(o.price_kopecks) + " ₽")}
+      ${detail("Решение", o.solution)}${detail("Условия", o.terms)}
+      ${o.decision_comment ? detail("Комментарий клиента", o.decision_comment) : ""}</dl>`;
+    if (o.status === "draft") {
+      body += actionForm(r, "submit", "", "<p>Отметьте передачу условий клиенту. Письмо не отправляется.</p>",
+        "Передано на согласование");
+    } else if (o.status === "pending") {
+      body += actionForm(r, "decision", "", `<label>Решение клиента<select name="status" required>
+        <option value="">Выберите решение</option><option value="accepted">Принято</option>
+        <option value="rejected">Отклонено — закрыть без договора</option></select></label>
+        <label>Комментарий клиента<textarea name="decision_comment" required></textarea></label>`,
+        "Зафиксировать решение");
+    }
+  }
+  return `<section class="panel pad"><h2>Коммерческое предложение</h2>${body}</section>`;
+}
+
+function outcomePanel(r) {
+  if (r.contract) {
+    const d = r.contract;
+    return `<section class="panel pad"><h2>Договор № ${esc(d.number)}</h2>
+      <dl>${detail("Дата заключения", dateLabel(d.signed_on))}${detail("Сумма", rubles(d.amount_kopecks) + " ₽")}</dl></section>`;
+  }
+  if (r.offer?.status === "accepted") {
+    const fields = `<input type="hidden" name="client_id" value="${r.client_id}">
+      <input type="hidden" name="offer_id" value="${r.offer.id}">` +
+      input("number", "Номер договора") + input("signed_on", "Дата заключения", today(), "date") +
+      input("amount_kopecks", "Сумма договора, ₽", rubles(r.offer.price_kopecks));
+    return actionForm(r, "contract", "Зарегистрировать договор", fields, "Сохранить договор");
+  }
+  if (["new", "clarifying", "proposed"].includes(r.stage)) {
+    return actionForm(r, "close", "Закрыть без договора",
+      input("occurred_on", "Дата закрытия", today(), "date") +
+      '<label>Причина закрытия<textarea name="comment" required></textarea></label>', "Закрыть обращение");
+  }
+  return "";
 }
 
 function requestCard(r, query) {
   const from = new URLSearchParams(query).get("client") === String(r.client_id);
   return back(from ? "#/clients/" + r.client_id : "#/requests" + query,
-    from ? "К клиенту" : "Все обращения") + heading(r.subject, "Обращение № " + r.id, badge) +
+    from ? "К клиенту" : "Все обращения") + heading(r.subject, "Обращение № " + r.id, badge(r.stage)) +
     `<dl class="panel pad"><div><dt>Клиент</dt><dd><a href="#/clients/${r.client_id}">${esc(r.client.name)}</a></dd></div>
      ${detail("Дата обращения", dateLabel(r.opened_on))}
-     <div class="full"><dt>Описание потребности</dt><dd>${esc(r.description)}</dd></div></dl>`;
+     <div class="full"><dt>Описание потребности</dt><dd>${esc(r.description)}</dd></div></dl>
+     <div class="workflow"><div>${historyPanel(r)}</div><div>${offerPanel(r)}${outcomePanel(r)}</div></div>`;
 }
 
 function input(name, label, value = "", type = "text") {
@@ -135,7 +231,30 @@ view.addEventListener("submit", async event => {
   form.querySelectorAll("[aria-invalid]").forEach(el => el.removeAttribute("aria-invalid"));
   try {
     for (const key in data) if (!data[key]) throw {field: key, message: "Заполните поле"};
-    if (path === "requests") data.client_id = Number(data.client_id);
+    for (const field of ["client_id", "offer_id"]) {
+      if (field in data) data[field] = Number(data[field]);
+    }
+    for (const field of ["price_kopecks", "amount_kopecks"]) {
+      if (field in data) data[field] = kopecks(data[field], field);
+    }
+    if (form.dataset.action) {
+      const updated = await api(path, "POST", form.dataset.action === "submit" ? undefined : data);
+      if (form.isConnected) {
+        const query = location.hash.match(/[?].*$/)?.[0] || "";
+        const otherForms = [...view.querySelectorAll("form[data-action]")].filter(f => f !== form);
+        view.innerHTML = requestCard(updated, query);
+        // Не терять незавершённый ввод в соседних формах при добавлении контакта.
+        for (const previous of otherForms) {
+          const next = view.querySelector(`form[data-action="${previous.dataset.action}"]`);
+          if (!next) continue;
+          for (const field of previous.elements) {
+            if (field.name && field.type !== "hidden") next.elements.namedItem(field.name).value = field.value;
+          }
+          if (previous.closest("details")?.open) next.closest("details").open = true;
+        }
+      }
+      return;
+    }
     const saved = await api(path, path.includes("/") ? "PUT" : "POST", data);
     if (form.isConnected) location.hash = "/" + path.split("/")[0] + "/" + saved.id;
   } catch (error) {
