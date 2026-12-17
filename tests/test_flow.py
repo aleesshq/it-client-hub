@@ -29,3 +29,10 @@ def test_clients_and_requests(tmp_path):
         filtered = api.get("/api/requests", params={"q": "СИНИЙ", "stage": "new"})
         assert [r["id"] for r in filtered.json()] == [1]
         assert api.get("/api/requests", params={"q": "%"}).json() == []
+
+
+def test_web_interface(api):
+    assert 'lang="ru"' in api.get("/").text
+    for url in ("/app.js", "/styles.css", "/empty.svg", "/mark.svg"):
+        assert api.get(url).status_code == 200
+    assert api.get("/data/hub.sqlite3").status_code == 404

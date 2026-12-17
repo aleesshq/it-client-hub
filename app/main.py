@@ -9,10 +9,11 @@ from typing import Annotated, Literal
 from fastapi import FastAPI, Path as PathParam
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import service
-from .db import DATABASE, connection, initialize
+from .db import APP_DIR, DATABASE, connection, initialize
 
 MAX_ID = 2**63 - 1
 RecordId = Annotated[int, PathParam(gt=0, le=MAX_ID)]
@@ -106,6 +107,7 @@ def create_app(database: Path = DATABASE):
         with connection(database) as db:
             return service.request_card(db, request_id)
 
+    api.mount("/", StaticFiles(directory=APP_DIR / "static", html=True), name="static")
     return api
 
 
