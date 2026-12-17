@@ -287,7 +287,9 @@ view.addEventListener("submit", async event => {
   const alert = form.querySelector(".error");
   const button = form.querySelector("button");
   if (button.disabled) return;
-  button.disabled = true;
+  // После ответа карточка строится заново. Не отправлять соседнюю форму параллельно.
+  const buttons = view.querySelectorAll("form.editor button.primary");
+  buttons.forEach(item => { item.disabled = true; });
   alert.textContent = "";
   form.querySelectorAll("[aria-invalid]").forEach(el => el.removeAttribute("aria-invalid"));
   try {
@@ -332,14 +334,14 @@ view.addEventListener("submit", async event => {
     field?.focus();
     if (!field) alert.scrollIntoView({block: "nearest"});
   } finally {
-    button.disabled = false;
+    buttons.forEach(item => { item.disabled = false; });
   }
 });
 
 async function render() {
   const hash = location.hash;
   const [route, raw] = hash.slice(2).split("?");
-  const [section, id, action] = route.split("/");
+  const [section, id, action, extra] = route.split("/");
   const query = raw ? "?" + raw : "";
   const isClient = section === "clients";
   for (const link of document.querySelectorAll("nav a")) {
@@ -348,6 +350,9 @@ async function render() {
   }
   let html;
   try {
+    if (extra !== undefined || (action && !(isClient && /^[1-9]\d*$/.test(id) && action === "edit"))) {
+      throw {code: "not_found", message: "Страница не найдена"};
+    }
     if (!section) html = await overview();
     else if (!isClient && section !== "requests") throw {code: "not_found", message: "Страница не найдена"};
     else if (!id) html = isClient ? await clients() : await requests(query);
