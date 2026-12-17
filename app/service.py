@@ -55,7 +55,19 @@ def request_card(db, request_id):
     row = db.execute("SELECT * FROM requests WHERE id=?", (request_id,)).fetchone()
     if row is None:
         raise MissingRecord("Обращение не найдено")
-    return {**row, "client": client(db, row["client_id"])}
+    history = db.execute(
+        "SELECT * FROM interactions WHERE request_id=? ORDER BY occurred_on, id",
+        (request_id,),
+    ).fetchall()
+    offer = db.execute("SELECT * FROM offers WHERE request_id=?", (request_id,)).fetchone()
+    contract = None
+    if offer:
+        offer = {**offer, "price_kopecks": str(offer["price_kopecks"])}
+        contract = db.execute("SELECT * FROM contracts WHERE offer_id=?", (offer["id"],)).fetchone()
+        if contract:
+            contract = {**contract, "amount_kopecks": str(contract["amount_kopecks"])}
+    return {**row, "client": client(db, row["client_id"]), "interactions": list(map(dict, history)),
+            "offer": offer, "contract": contract}
 
 
 def register_request(db, fields):
@@ -64,4 +76,90 @@ def register_request(db, fields):
         "INSERT INTO requests(client_id, subject, description, opened_on) "
         "VALUES(:client_id, :subject, :description, :opened_on)", fields
     ).lastrowid
+    return request_card(db, request_id)
+
+
+class Conflict(Exception):
+    """Действие несовместимо с текущим состоянием обращения."""
+
+
+def require_stage(card, *allowed):
+    if card["stage"] not in allowed:
+        raise Conflict("На этом этапе действие недоступно. Обновите карточку.")
+
+
+def add_contact(db, card, fields):
+    require_stage(card, "new", "clarifying", "proposed", "negotiating")
+    db.execute(
+        "INSERT INTO interactions(request_id, occurred_on, kind, comment) "
+        "VALUES(:request_id, :occurred_on, :kind, :comment)",
+        {**fields, "request_id": card["id"]},
+    )
+    return "clarifying" if card["stage"] == "new" else card["stage"]
+
+
+def close(db, card, fields):
+    require_stage(card, "new", "clarifying", "proposed")
+    add_contact(db, card, {**fields, "kind": "closure"})
+    db.execute("UPDATE offers SET status='withdrawn' WHERE request_id=? AND status='draft'",
+               (card["id"],))
+    return "closed"
+
+
+def prepare_offer(db, card, fields):
+    require_stage(card, "clarifying")
+    db.execute(
+        "INSERT INTO offers(request_id, solution, price_kopecks, terms) VALUES(?, ?, ?, ?)",
+        (card["id"], fields["solution"], int(fields["price_kopecks"]), fields["terms"]),
+    )
+    return "proposed"
+
+
+def submit_offer(db, card, fields):
+    require_stage(card, "proposed")
+    changed = db.execute("UPDATE offers SET status='pending' WHERE request_id=? AND status='draft'",
+                         (card["id"],))
+    if not changed.rowcount:
+        raise Conflict("Нет черновика для передачи")
+    return "negotiating"
+
+
+def decide(db, card, fields):
+    require_stage(card, "negotiating")
+    changed = db.execute(
+        "UPDATE offers SET status=?, decision_comment=? WHERE request_id=? AND status='pending'",
+        (fields["status"], fields["decision_comment"], card["id"]),
+    )
+    if not changed.rowcount:
+        raise Conflict("Нет предложения, ожидающего решения")
+    return "negotiating" if fields["status"] == "accepted" else "closed"
+
+
+def sign(db, card, fields):
+    require_stage(card, "negotiating")
+    offer = card["offer"]
+    if not offer or offer["status"] != "accepted":
+        raise Conflict("Сначала нужно принять предложение")
+    if fields["client_id"] != card["client_id"]:
+        client(db, fields["client_id"])
+        raise Conflict("Клиент не соответствует обращению")
+    if fields["offer_id"] != offer["id"]:
+        if not db.execute("SELECT 1 FROM offers WHERE id=?", (fields["offer_id"],)).fetchone():
+            raise MissingRecord("Предложение не найдено")
+        raise Conflict("Предложение относится к другому обращению")
+    if db.execute("SELECT 1 FROM contracts WHERE number=?", (fields["number"],)).fetchone():
+        raise Conflict("Договор с таким номером уже зарегистрирован")
+    db.execute(
+        "INSERT INTO contracts(offer_id, number, signed_on, amount_kopecks) VALUES(?, ?, ?, ?)",
+        (offer["id"], fields["number"], fields["signed_on"], int(fields["amount_kopecks"])),
+    )
+    return "won"
+
+
+def apply_action(db, request_id, action, fields):
+    """Перечитать состояние под блокировкой записи, сохранить действие и этап вместе."""
+    card = request_card(db, request_id)
+    stage = action(db, card, fields)
+    if stage != card["stage"]:
+        db.execute("UPDATE requests SET stage=? WHERE id=?", (stage, request_id))
     return request_card(db, request_id)

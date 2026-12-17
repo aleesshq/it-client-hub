@@ -10,7 +10,7 @@ from fastapi import FastAPI, Path as PathParam
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
 
 from . import service
 from .db import APP_DIR, DATABASE, connection, initialize
@@ -29,18 +29,57 @@ class ClientInput(Input):
     contact_details: str
 
 
+def calendar_date(value):
+    if not isinstance(value, str) or len(value) != 10 or value[4:5] != "-":
+        raise ValueError("Ожидается дата ГГГГ-ММ-ДД")
+    return value
+
+
+def check_amount(value: str):
+    if not value.isascii() or not value.isdecimal() or len(value) > 19 or int(value) > MAX_ID:
+        raise ValueError("Ожидается целое число копеек")
+    return value
+
+
+Day = Annotated[date, BeforeValidator(calendar_date)]
+Kopecks = Annotated[str, AfterValidator(check_amount)]
+LinkId = Annotated[int, Field(strict=True, gt=0, le=MAX_ID)]
+Stage = Literal["new", "clarifying", "proposed", "negotiating", "won", "closed"]
+
+
 class RequestInput(Input):
-    client_id: int = Field(strict=True, gt=0, le=MAX_ID)
+    client_id: LinkId
     subject: str
     description: str
-    opened_on: date
+    opened_on: Day
 
-    @field_validator("opened_on", mode="before")
-    @classmethod
-    def calendar_date(cls, value):
-        if not isinstance(value, str) or len(value) != 10 or value[4:5] != "-":
-            raise ValueError("Ожидается дата ГГГГ-ММ-ДД")
-        return value
+
+class Closure(Input):
+    occurred_on: Day
+    comment: str
+
+
+class Interaction(Closure):
+    kind: Literal["call", "email", "meeting"]
+
+
+class Offer(Input):
+    solution: str
+    price_kopecks: Kopecks
+    terms: str
+
+
+class Decision(Input):
+    status: Literal["accepted", "rejected"]
+    decision_comment: str
+
+
+class Contract(Input):
+    client_id: LinkId
+    offer_id: LinkId
+    number: str
+    signed_on: Day
+    amount_kopecks: Kopecks
 
 
 def create_app(database: Path = DATABASE):
@@ -56,6 +95,10 @@ def create_app(database: Path = DATABASE):
         issue = exc.errors()[0]
         field = str(issue["loc"][-1])
         message = {
+            "occurred_on": "Укажите существующую дату",
+            "signed_on": "Укажите существующую дату",
+            "price_kopecks": "Проверьте цену предложения",
+            "amount_kopecks": "Проверьте сумму договора",
             "opened_on": "Укажите существующую дату",
             "client_id": "Выберите клиента",
             "stage": "Недопустимый этап",
@@ -67,6 +110,10 @@ def create_app(database: Path = DATABASE):
     @api.exception_handler(service.MissingRecord)
     async def missing(_, exc):
         return JSONResponse({"code": "not_found", "message": str(exc)}, 404)
+
+    @api.exception_handler(service.Conflict)
+    async def conflict(_, exc):
+        return JSONResponse({"code": "conflict", "message": str(exc)}, 409)
 
     @api.exception_handler(sqlite3.Error)
     async def storage_error(_, exc):
@@ -93,7 +140,7 @@ def create_app(database: Path = DATABASE):
             return service.save_client(db, data.model_dump(), client_id)
 
     @api.get("/api/requests")
-    def requests(q: str = "", stage: Literal["new"] | None = None):
+    def requests(q: str = "", stage: Stage | None = None):
         with connection(database) as db:
             return service.requests(db, q, stage)
 
@@ -106,6 +153,34 @@ def create_app(database: Path = DATABASE):
     def request(request_id: RecordId):
         with connection(database) as db:
             return service.request_card(db, request_id)
+
+    def change(request_id, action, data):
+        with connection(database, write=True) as db:
+            return service.apply_action(db, request_id, action, data.model_dump(mode="json"))
+
+    @api.post("/api/requests/{request_id}/interactions", status_code=201)
+    def add_contact(request_id: RecordId, data: Interaction):
+        return change(request_id, service.add_contact, data)
+
+    @api.post("/api/requests/{request_id}/close")
+    def close(request_id: RecordId, data: Closure):
+        return change(request_id, service.close, data)
+
+    @api.post("/api/requests/{request_id}/offer", status_code=201)
+    def prepare_offer(request_id: RecordId, data: Offer):
+        return change(request_id, service.prepare_offer, data)
+
+    @api.post("/api/requests/{request_id}/submit")
+    def submit(request_id: RecordId, data: Input | None = None):
+        return change(request_id, service.submit_offer, data or Input())
+
+    @api.post("/api/requests/{request_id}/decision")
+    def decide(request_id: RecordId, data: Decision):
+        return change(request_id, service.decide, data)
+
+    @api.post("/api/requests/{request_id}/contract", status_code=201)
+    def register_contract(request_id: RecordId, data: Contract):
+        return change(request_id, service.sign, data)
 
     api.mount("/", StaticFiles(directory=APP_DIR / "static", html=True), name="static")
     return api
