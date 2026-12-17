@@ -191,3 +191,13 @@ async def test_contacts_preserve_stage_and_order(api):
     for change in ({"number": " "}, {"signed_on": "2026-02-29"}):
         await act(api, path, "contract", {**DEAL, **change}, 422)
     assert (await api.get(path)).json() == after
+
+
+async def test_contract_uses_final_amount_without_changing_offer(api):
+    path = await pending(api, price="9007199254740993")
+    await act(api, path, "decision", YES)
+    card = await act(api, path, "contract", {**DEAL, "amount_kopecks": "9007199254740994"}, 201)
+    assert card["offer"]["price_kopecks"] == "9007199254740993"
+    assert card["contract"]["amount_kopecks"] == "9007199254740994"
+    overview = (await api.get("/api/overview")).json()
+    assert overview["contracts"][0]["amount_kopecks"] == "9007199254740994"
