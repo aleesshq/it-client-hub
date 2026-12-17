@@ -52,15 +52,23 @@ async def test_two_outcomes_and_restart(open_api, tmp_path):
         won = await act(api, first, "contract", DEAL, 201)
         assert won["stage"] == "won" and won["contract"]["amount_kopecks"] == "1234567"
         assert [i["kind"] for i in won["interactions"]] == ["email", "call"]
+        overview = (await api.get("/api/overview")).json()
+        assert overview["contract_count"] == overview["stages"]["won"] == 1
+        assert overview["stages"]["negotiating"] == 1
+        assert overview["request_count"] == 2
         closed = await act(api, second, "decision", NO)
         assert closed["stage"] == "closed" and closed["contract"] is None
         assert closed["offer"]["decision_comment"] == NO["decision_comment"]
         assert len(closed["interactions"]) == 1
+        final = (await api.get("/api/overview")).json()
+        assert final["stages"]["closed"] == final["stages"]["won"] == 1
+        assert final["contracts"] == overview["contracts"]
         for path in (first, second):
             await act(api, path, "interactions", CONTACT, 409)
             await act(api, path, "contract", DEAL, 409)
             await act(api, path, "decision", YES, 409)
     async with open_api() as api:
+        assert (await api.get("/api/overview")).json() == final
         assert (await api.get(first)).json() == won
         assert (await api.get(second)).json() == closed
         assert [r["id"] for r in (await api.get("/api/requests?stage=won")).json()] == [1]

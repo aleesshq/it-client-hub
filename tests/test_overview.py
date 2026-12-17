@@ -1,6 +1,8 @@
+import sqlite3
+
 import pytest
 
-from app import demo
+from app import demo, service
 from app.db import connection
 
 
@@ -70,3 +72,16 @@ def test_demo_rollback(tmp_path, monkeypatch):
         demo.load_demo(path)
     with connection(path) as db:
         assert db.execute("SELECT COUNT(*) FROM clients").fetchone()[0] == 0
+
+
+@pytest.mark.anyio
+async def test_storage_error_is_safe_and_retry_works(api, monkeypatch):
+    def fail(_):
+        raise sqlite3.OperationalError("Внутренние сведения SQLite")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "overview", fail)
+        response = await api.get("/api/overview")
+        assert response.status_code == 500
+        assert response.json() == {"code": "storage", "message": "Ошибка хранилища данных"}
+    assert (await api.get("/api/overview")).status_code == 200
