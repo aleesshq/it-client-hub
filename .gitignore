@@ -52,6 +52,10 @@ build/
 # Локальные данные
 *.db
 *.db-*
+*.db3
+*.db3-*
+*.s3db
+*.s3db-*
 *.sqlite*
 *.dump
 *.sql.gz
